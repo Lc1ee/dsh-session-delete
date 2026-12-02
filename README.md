@@ -55,13 +55,14 @@ pnpm add dsh-session-delete --registry https://registry.npmjs.org
 ### 工作原理
 
 - **Host 半**（`index.js`）：注册 `POST /dsh-session-delete/{delete,delete-all,archive-all}` 同源路由；删除经 `ctx.shell` 在按调用沙箱策略下执行（POSIX `rm` / Windows `Remove-Item` 自动分派，路径单引号转义防注入）
-- **Client 半**（`client.js`，`dsh.client` web bundle）：点击捕获 + React fiber 读取行数据；MutationObserver 在菜单挂载后克隆现有菜单项 DOM 注入新命令（样式/主题自动一致），操作经同源 `fetch` 调 Host 路由
+- **Client 半**（`client.js`，`dsh.client` web bundle）：用官方 `contextMenus` 服务注册菜单贡献（`target: "session"` / `"workspace"`），菜单由 DSH 自己渲染；操作经同源 `fetch` 调 Host 路由，确认与结果用插件自带模态框
 
-> 注：浏览器半通过 DOM 增强注入菜单（官方未开放该菜单的扩展 Slot）。DSH 大版本升级若调整侧栏结构，插件可能需要跟进——菜单未注入时功能静默缺失，不会有其他影响。
+> 注：`0.2.0` 起不再克隆菜单 DOM、不读 React fiber，因此 DSH 调整侧栏结构不会让菜单消失。前提是 DSH 提供 `contextMenus` 服务（`0.2.2` 起自带，见 `@deepseek-ai/dsh-client-ui-context-menu`）。
 
 ### 兼容性
 
-- DSH `0.2.1`（已在 0.2.1-rc.2 与 0.2.1-rc.5 验证；`sessionPersistence.list()` 的快照形态、`shell.execute`，以及 rc.5 改用 `data-row-key` 标识侧栏行都已适配）与 `0.1.0-rc.6`（依赖 `webServer` / `shell` / `sessionPersistence` / `workspaceRegistry` / `sessions` 服务）
+- DSH `0.2.2` 及以上（已在 `0.2.2-rc.5` 验证：`contextMenus` 菜单注册、`sessionPersistence.list()` 快照形态、`shell.execute` 均已适配）
+- 早期 `0.2.1` / `0.1.0-rc.6` 仍可用旧版 `0.1.x`（DOM 注入实现），`0.2.x` 线不再兼容那些版本
 - Linux / Windows（按会话路径分隔符自动分派删除命令）
 
 ## English
@@ -86,7 +87,8 @@ This repository is a fork of [vtxf/dsh-session-delete](https://github.com/vtxf/d
 - 适配 DSH `0.2.x`：`sessionPersistence.list()` 改为快照形态（`{ header, revision, … }`）后仍能定位会话；`shell.run()` 移除后改用 `shell.execute(spec)` + `result()`，并保留旧版回退
 - 修正删除顺序为「归档 → 删文件 → 摘工作区账目」：`archiveSession` 会校验 `sessionKnown`，原先"先删文件后归档"必然失败，导至会话掉进「未分组」且无法归档；删文件失败时自动 `unarchive` 回滚
 - 适配 rc.5 的侧栏结构：行标识改用 `data-row-key`（`session:<id>` / `workspace:<id>`），并识别「会话行菜单改用 `children` 传 slot 项、不再有 `items` 数组」这一变化，否则单会话删除不会出现在菜单里
-- 版本号升至 `0.1.3`
+- **`0.2.0`：客户端改用官方 `contextMenus` 注册菜单项**（`target: "session"` / `"workspace"`），删除原来「点击捕获 + fiber 读行 + MutationObserver 克隆 DOM」的实现。0.2.2 把侧栏菜单迁移到 `contextMenus` 后，旧实现已经没有可注入的菜单 DOM，这是单会话删除彻底失效的根因；新实现不再依赖侧栏结构
+- 版本号升至 `0.2.0`
 
 ## License
 

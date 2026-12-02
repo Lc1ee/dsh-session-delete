@@ -1,15 +1,17 @@
 /**
- * dsh-session-delete — 工作区侧栏「删除会话 / 归档全部会话 / 删除全部会话」（Client 半）
+ * dsh-session-delete — 会话/工作区右键菜单「删除会话 / 归档全部会话 / 删除全部会话」（Client 半）
  *
- * 形态：dsh.client web bundle（由 __ModuleLoader__ 按需加载的普通模块，
- * 浏览器全局 fetch/document 可用；无 React 依赖）。
+ * 形态：dsh.client web bundle（__ModuleLoader__ 模块）。
  *
- * 机制：
- *   - document 捕获点击 + React fiber 读取行数据（会话/工作区 id）；
- *   - MutationObserver 监听菜单挂载，克隆现有菜单项 DOM 注入新命令
- *     （danger 样式复用「删除工作区」项，样式与主题自动一致）；
+ * 机制（0.2.0 起）：
+ *   - 用官方 `contextMenus` 服务注册菜单贡献（target: "session" / "workspace"），
+ *     菜单项由 DSH 自己渲染，不再克隆 DOM、不再读 React fiber；
  *   - 操作经同源 fetch POST /dsh-session-delete/{delete,delete-all,archive-all}
- *     调 Host 半（见 index.js）。
+ *     调 Host 半（见 index.js）；确认与结果仍用插件自带的模态框。
+ *
+ * 目标值形状（DSH 0.2.2）：
+ *   session   → { sessionId, displayTitle }
+ *   workspace → { workspaceId, path, displayTitle }
  *
  * 注册 id 必须与组合行 name 完全一致：'dsh-session-delete'。
  */
@@ -42,10 +44,11 @@ window.__ModuleLoader__.load({
 
 			/* ---- 语言（跟随 GUI locale；默认中文） ---- */
 			var lang = "zh";
-			var locale = ctx.get("locale");
 			try {
-				var snap = locale !== undefined && typeof locale.getLocale === "function" ? locale.getLocale() : undefined;
-				var lid = typeof snap === "string" ? snap : (snap !== null && snap !== undefined && typeof snap.id === "string" ? snap.id : "");
+				var raw = ctx !== null && ctx !== undefined && ctx.locale !== null && ctx.locale !== undefined
+					? (ctx.locale.current !== null && ctx.locale.current !== undefined ? ctx.locale.current : ctx.locale.lang)
+					: undefined;
+				var lid = typeof raw === "string" ? raw : "";
 				if (lid.toLowerCase().indexOf("en") === 0) lang = "en";
 			} catch (e) {}
 
@@ -93,12 +96,6 @@ window.__ModuleLoader__.load({
 			};
 			var L = DICT[lang];
 
-			var ICONS = {
-				trash: "M2.5 4.2h11M6.3 2h3.4M4.2 4.2l.6 8.6c0 .7.6 1.2 1.2 1.2h4c.7 0 1.2-.5 1.2-1.2l.6-8.6M6.5 7v4.2M9.5 7v4.2",
-				archive: "M2.2 4.3h11.6M3.2 4.3v7.7c0 .9.7 1.6 1.6 1.6h6.4c.9 0 1.6-.7 1.6-1.6V4.3M6.4 7.8h3.2M2.2 4.3l.9-2.1h9.8l.9 2.1"
-			};
-
-			var pendingRow = null;
 			var openModalClose = null;
 
 			/* ---- Host 半通信：同源 fetch ---- */
@@ -120,195 +117,15 @@ window.__ModuleLoader__.load({
 				}
 			}
 
-			function fiberOf(el) {
-				try {
-					var keys = Object.keys(el);
-					for (var i = 0; i < keys.length; i++) {
-						if (keys[i].indexOf("__reactFiber$") === 0) return el[keys[i]];
-					}
-				} catch (e) {}
-				return null;
-			}
-
-			/** 行内可见文本，作为确认对话框里的标题/工作区名。 */
-			function rowLabel(rowEl) {
-				try {
-					var text = (rowEl.textContent || "").replace(/\s+/g, " ").trim();
-					return text.length > 80 ? text.slice(0, 80) : text;
-				} catch (e) {
-					return "";
-				}
-			}
-
-			function rowTarget(rowEl) {
-				/* rc.5+：行元素带稳定的 data-row-key（`session:<id>` / `workspace:<workspaceId>`）。
-				   旧版靠 fiber props（node.onArchive 等）判定，但 rc.5 把菜单项改成 slot 注入后
-				   这些 prop 不再传给行组件，fiber 路径会失效——所以优先读属性。 */
-				try {
-					var key = rowEl.getAttribute("data-row-key");
-					if (typeof key === "string" && key.length > 0) {
-						if (key.indexOf("session:") === 0) {
-							return { kind: "session", id: key.slice(8), title: rowLabel(rowEl) };
-						}
-						if (key.indexOf("workspace:") === 0) {
-							var wsId = key.slice(10);
-							/* 未分组桶的 key 是空的，不对应真实工作区。 */
-							if (wsId === "") return null;
-							return { kind: "workspace", workspaceId: wsId, label: rowLabel(rowEl) };
-						}
-					}
-				} catch (e) {}
-				var f = fiberOf(rowEl);
-				var guard = 0;
-				while (f !== null && f !== undefined && guard++ < 40) {
-					var p = f.memoizedProps;
-					if (p !== null && p !== undefined && typeof p === "object") {
-						if (p.node !== null && p.node !== undefined && typeof p.node.id === "string" && (typeof p.onArchive === "function" || typeof p.renderSlot === "function")) {
-							return { kind: "session", id: p.node.id, title: String(p.node.title == null ? "" : p.node.title) };
-						}
-						if (p.group !== null && p.group !== undefined && typeof p.group.key === "string" && typeof p.onCreate === "function" && p.actions !== undefined && p.group.workspaceId !== undefined) {
-							return { kind: "workspace", workspaceId: String(p.group.workspaceId), label: String(p.group.label == null ? "" : p.group.label) };
-						}
-					}
-					f = f.return;
-				}
-				return null;
-			}
-
-			function menuItemsIds(menuEl) {
-				var f = fiberOf(menuEl);
-				var guard = 0;
-				while (f !== null && f !== undefined && guard++ < 30) {
-					var p = f.memoizedProps;
-					if (p !== null && p !== undefined && Array.isArray(p.items)) {
-						var ids = [];
-						for (var i = 0; i < p.items.length; i++) ids.push(p.items[i] === null || p.items[i] === undefined ? "" : String(p.items[i].id));
-						return ids;
-					}
-					f = f.return;
-				}
-				return null;
-			}
-
-			/**
-			 * 判定这个菜单属于哪一类行。
-			 * rc.5 起会话行菜单把 slot 结果作为 children 传入（没有 items 数组），
-			 * 工作区行菜单仍然用 items —— 所以两种形态都要认。
-			 * @returns "session" | "workspace" | null
-			 */
-			function menuKind(menuEl) {
-				var ids = menuItemsIds(menuEl);
-				if (ids !== null) {
-					if (ids.indexOf("archive") !== -1 && ids.indexOf("fork") !== -1) return "session";
-					if (ids.indexOf("delete") !== -1 && ids.indexOf("archive") === -1 && ids.indexOf("fork") === -1) return "workspace";
-					return null;
-				}
-				/* 没有 items：看 fiber 上的 anchor/children，那是行内 "…" 触发的菜单。 */
-				var f = fiberOf(menuEl);
-				var guard = 0;
-				while (f !== null && f !== undefined && guard++ < 30) {
-					var p = f.memoizedProps;
-					if (p !== null && p !== undefined && typeof p === "object"
-						&& p.children !== null && p.children !== undefined
-						&& typeof p.onClose === "function") {
-						return "session";
-					}
-					f = f.return;
-				}
-				return null;
-			}
-
-			function makeIcon(d) {
-				var NS = "http://www.w3.org/2000/svg";
-				var svg = document.createElementNS(NS, "svg");
-				svg.setAttribute("viewBox", "0 0 16 16");
-				svg.setAttribute("width", "16");
-				svg.setAttribute("height", "16");
-				var path = document.createElementNS(NS, "path");
-				path.setAttribute("d", d);
-				path.setAttribute("fill", "none");
-				path.setAttribute("stroke", "currentColor");
-				path.setAttribute("stroke-width", "1.3");
-				path.setAttribute("stroke-linecap", "round");
-				path.setAttribute("stroke-linejoin", "round");
-				svg.appendChild(path);
-				return svg;
-			}
-
-			function closeOpenMenu() {
-				try {
-					document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-				} catch (e) {}
-			}
-
-			function addItem(viewport, template, dangerTemplate, label, iconD, danger, handler) {
-				var wrap = template.cloneNode(true);
-				wrap.removeAttribute("id");
-				var btn = wrap.querySelector("button");
-				if (btn === null) return;
-				if (danger && dangerTemplate !== null && dangerTemplate !== undefined) {
-					var dbtn = dangerTemplate.querySelector("button");
-					if (dbtn !== null) btn.setAttribute("class", dbtn.getAttribute("class") == null ? "" : dbtn.getAttribute("class"));
-				} else if (danger) {
-					btn.style.color = "var(--dsw-alias-state-error-primary)";
-				}
-				var labelSpan = null;
-				var spans = btn.querySelectorAll(":scope > span");
-				for (var i = 0; i < spans.length; i++) {
-					if (spans[i].children.length === 0) labelSpan = spans[i];
-				}
-				if (labelSpan !== null) labelSpan.textContent = label;
-				else btn.appendChild(document.createTextNode(label));
-				var oldSvg = btn.querySelector("svg");
-				var icon = makeIcon(iconD);
-				if (oldSvg !== null) {
-					if (oldSvg.parentNode !== null) oldSvg.parentNode.replaceChild(icon, oldSvg);
-				} else {
-					btn.insertBefore(icon, btn.firstChild);
-				}
-				btn.addEventListener("click", function (e) {
-					e.stopPropagation();
-					e.preventDefault();
-					handler();
-				});
-				viewport.appendChild(wrap);
-			}
-
-			function tryInject(menuEl) {
-				if (menuEl.getAttribute("data-sesdel") !== null) return;
-				var kind = menuKind(menuEl);
-				if (kind === null) return;
-				var isSession = kind === "session";
-				var isWorkspace = kind === "workspace";
-				var row = pendingRow !== null && Date.now() - pendingRow.ts < 2000 ? pendingRow : null;
-				if (row === null) return;
-				if (isSession && row.kind !== "session") return;
-				if (isWorkspace && row.kind !== "workspace") return;
-				var viewport = menuEl.querySelector('div[role="presentation"]');
-				if (viewport === null) return;
-				var wraps = [];
-				for (var i = 0; i < viewport.children.length; i++) {
-					if (viewport.children[i].tagName === "DIV") wraps.push(viewport.children[i]);
-				}
-				if (wraps.length === 0) return;
-				menuEl.setAttribute("data-sesdel", "1");
-				var dangerTemplate = isWorkspace ? wraps[wraps.length - 1] : null;
-				if (isSession) {
-					addItem(viewport, wraps[0], null, L.deleteSession, ICONS.trash, true, function () {
-						closeOpenMenu();
-						confirmDeleteSession(row);
-					});
-				} else {
-					addItem(viewport, wraps[0], dangerTemplate, L.archiveAll, ICONS.archive, false, function () {
-						closeOpenMenu();
-						confirmArchiveAll(row);
-					});
-					addItem(viewport, wraps[0], dangerTemplate, L.deleteAll, ICONS.trash, true, function () {
-						closeOpenMenu();
-						confirmDeleteAll(row);
-					});
-				}
-				console.log("[dsh-session-delete] injected into", isSession ? "session" : "workspace", "menu for", row.id || row.workspaceId);
+			function errorText(res) {
+				if (res === null || res === undefined) return L.errNetwork;
+				if (res.code === "live") return L.errLive;
+				if (res.code === "missing") return L.errMissing;
+				if (res.code === "sandbox-denied") return L.errSandbox;
+				if (res.code === "rm-failed") return L.errRm;
+				if (res.code === "unknown-workspace") return L.errUnknown;
+				if (res.code === "archive-failed" || res.code === "unknown-session") return L.errMissing;
+				return L.errUnknown + (res.detail ? "（" + res.detail + "）" : "");
 			}
 
 			function workspaceCounts(workspaceId) {
@@ -414,111 +231,118 @@ window.__ModuleLoader__.load({
 				btnOk.focus();
 			}
 
-			function errorText(res) {
-				if (res === null || res === undefined) return L.errNetwork;
-				if (res.code === "live") return L.errLive;
-				if (res.code === "missing") return L.errMissing;
-				if (res.code === "sandbox-denied") return L.errSandbox + (res.detail ? "\n" + String(res.detail).slice(0, 300) : "");
-				if (res.code === "rm-failed" || res.code === "run-error" || res.code === "list-failed") return L.errRm + (res.detail ? "\n" + String(res.detail).slice(0, 300) : "");
-				return L.errUnknown + (res.code ? " (" + String(res.code) + ")" : "");
-			}
-
-			function confirmDeleteSession(row) {
+			function confirmDeleteSession(value) {
+				var id = value !== null && value !== undefined ? value.sessionId : undefined;
+				if (typeof id !== "string" || id === "") return;
+				var title = typeof value.displayTitle === "string" && value.displayTitle !== "" ? value.displayTitle : id;
 				openConfirm({
 					title: L.delTitle,
-					body: L.delBody(row.title),
+					body: L.delBody(title),
 					confirm: L.deleteSession,
 					danger: true,
 					run: async function () {
-						var res = await callApi("/dsh-session-delete/delete", { sessionId: row.id });
-						if (res !== null && res !== undefined && res.ok) return null;
-						return errorText(res);
+						var res = await callApi("/dsh-session-delete/delete", { sessionId: id });
+						if (res === null || res === undefined || !res.ok) return errorText(res);
+						return { done: "" };
 					}
 				});
 			}
 
-			function confirmArchiveAll(row) {
-				var c = workspaceCounts(row.workspaceId);
+			function confirmArchiveAll(value) {
+				var wid = value !== null && value !== undefined ? value.workspaceId : undefined;
+				if (typeof wid !== "string" || wid === "") return;
+				var label = typeof value.displayTitle === "string" && value.displayTitle !== "" ? value.displayTitle : wid;
+				var c = workspaceCounts(wid);
 				openConfirm({
 					title: L.archTitle,
-					body: c === null ? L.archBody0(row.label) : L.archBody(row.label, c.unarchived),
+					body: c === null || c.unarchived === 0 ? L.archBody0(label) : L.archBody(label, c.unarchived),
 					confirm: L.archiveAll,
 					danger: false,
 					run: async function () {
-						var res = await callApi("/dsh-session-delete/archive-all", { workspaceId: row.workspaceId });
+						var res = await callApi("/dsh-session-delete/archive-all", { workspaceId: wid });
 						if (res === null || res === undefined || !res.ok) return errorText(res);
 						return { done: L.archResult(res.archived, (res.failed || []).length) };
 					}
 				});
 			}
 
-			function confirmDeleteAll(row) {
-				var c = workspaceCounts(row.workspaceId);
+			function confirmDeleteAll(value) {
+				var wid = value !== null && value !== undefined ? value.workspaceId : undefined;
+				if (typeof wid !== "string" || wid === "") return;
+				var label = typeof value.displayTitle === "string" && value.displayTitle !== "" ? value.displayTitle : wid;
+				var c = workspaceCounts(wid);
 				openConfirm({
 					title: L.delAllTitle,
-					body: c === null ? L.delAllBody0(row.label) : L.delAllBody(row.label, c.total),
+					body: c === null || c.total === 0 ? L.delAllBody0(label) : L.delAllBody(label, c.total),
 					confirm: L.deleteAll,
 					danger: true,
 					run: async function () {
-						var res = await callApi("/dsh-session-delete/delete-all", { workspaceId: row.workspaceId });
+						var res = await callApi("/dsh-session-delete/delete-all", { workspaceId: wid });
 						if (res === null || res === undefined || !res.ok) return errorText(res);
 						return { done: L.delAllResult(res.deleted, res.live, (res.failed || []).length) };
 					}
 				});
 			}
 
-			var onClick = function (e) {
-				try {
-					var t = e.target;
-					if (t === null || t === undefined || typeof t.closest !== "function") return;
-					var rowEl = t.closest('[role="treeitem"]');
-					if (rowEl === null) return;
-					var target = rowTarget(rowEl);
-					if (target !== null) {
-						pendingRow = {
-							kind: target.kind, id: target.id, workspaceId: target.workspaceId,
-							title: target.title, label: target.label, ts: Date.now()
-						};
-					}
-				} catch (err) {
-					console.error("[dsh-session-delete] click hook", err);
-				}
-			};
-			document.addEventListener("click", onClick, true);
-
-			var observer = new MutationObserver(function (muts) {
-				for (var m = 0; m < muts.length; m++) {
-					var added = muts[m].addedNodes;
-					for (var n = 0; n < added.length; n++) {
-						var node = added[n];
-						if (!(node instanceof Element)) continue;
-						var menus = node.matches('div[role="menu"]')
-							? [node]
-							: (typeof node.querySelectorAll === "function" ? Array.from(node.querySelectorAll('div[role="menu"]')) : []);
-						for (var k = 0; k < menus.length; k++) {
-							try {
-								tryInject(menus[k]);
-							} catch (err) {
-								console.error("[dsh-session-delete] inject", err);
-							}
+			/* ---- 菜单贡献：官方 contextMenus（DSH 0.2.2+） ---- */
+			ctx.effect(function () {
+				return ctx.contextMenus.register({
+					id: "dsh-session-delete.delete",
+					target: "session",
+					order: 500,
+					resolve: function (value) {
+						if (value === null || value === undefined || typeof value.sessionId !== "string" || value.sessionId === "") {
+							return [];
 						}
+						return [{
+							id: "dsh-session-delete.delete",
+							label: L.deleteSession,
+							danger: true,
+							separatorBefore: true,
+							run: function () { confirmDeleteSession(value); }
+						}];
 					}
-				}
-			});
-			observer.observe(document.body, { childList: true, subtree: true });
+				});
+			}, "dsh-session-delete session menu");
 
-			console.log("[dsh-session-delete] client ready, lang=" + lang);
+			ctx.effect(function () {
+				return ctx.contextMenus.register({
+					id: "dsh-session-delete.workspace",
+					target: "workspace",
+					order: 500,
+					resolve: function (value) {
+						if (value === null || value === undefined || typeof value.workspaceId !== "string" || value.workspaceId === "") {
+							return [];
+						}
+						return [
+							{
+								id: "dsh-session-delete.archive-all",
+								label: L.archiveAll,
+								run: function () { confirmArchiveAll(value); }
+							},
+							{
+								id: "dsh-session-delete.delete-all",
+								label: L.deleteAll,
+								danger: true,
+								separatorBefore: true,
+								run: function () { confirmDeleteAll(value); }
+							}
+						];
+					}
+				});
+			}, "dsh-session-delete workspace menu");
 
 			ctx.effect(function () {
 				return function () {
-					document.removeEventListener("click", onClick, true);
-					observer.disconnect();
 					if (openModalClose !== null) openModalClose();
 					if (styleTag.parentNode !== null) styleTag.parentNode.removeChild(styleTag);
 				};
 			}, "dsh-session-delete client cleanup");
+
+			console.log("[dsh-session-delete] client ready, lang=" + lang);
 		}
 
+		exports.inject = ["contextMenus"];
 		exports.apply = apply;
 		return module.exports;
 	}
